@@ -1,0 +1,53 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-enigmacast}
+      POSTGRES_USER: ${POSTGRES_USER:-enigmacast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-this-before-exposing}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - enigmacast
+
+  app:
+    image: ${ENIGMACAST_IMAGE:-ghcr.io/birdy1974/enigmacast:arena-9d4bfd24-enigmacast}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: 3333
+      RTMP_PUBLIC_PORT: ${RTMP_PUBLIC_PORT:-1935}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-enigmacast}:${POSTGRES_PASSWORD:-change-this-before-exposing}@db:5432/${POSTGRES_DB:-enigmacast}
+      BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL:-}
+    ports:
+      - "${APP_PORT:-3333}:3333"
+      - "${RTMP_PUBLIC_PORT:-1935}:1935"
+    volumes:
+      - app_storage:/app/storage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3333/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - enigmacast
+
+volumes:
+  postgres_data:
+  app_storage:
+
+networks:
+  enigmacast:
+    driver: bridge
