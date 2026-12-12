@@ -1,0 +1,10 @@
+# Optional Intel VAAPI acceleration overlay. Use only when the NAS exposes /dev/dri.
+# Set VIDEO_GID in .env to the numeric group ID owning /dev/dri/renderD128 on the NAS.
+services:
+  app:
+    environment:
+      FFMPEG_HARDWARE_ACCELERATION: vaapi
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${VIDEO_GID:-44}"

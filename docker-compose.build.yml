@@ -1,0 +1,9 @@
+# Optional override to build the Docker image from this checkout instead of GHCR.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  app:
+    image: enigmacast:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
