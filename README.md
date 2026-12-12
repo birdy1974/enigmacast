@@ -27,6 +27,8 @@ docker compose ps
 docker compose logs -f app
 ```
 
+**If the app restarts with `EADDRNOTAVAIL` while trying to bind the NAS IP on port 3333:** the app must bind to `0.0.0.0` inside its container. `HOSTNAME` is forced to `0.0.0.0` by the entrypoint; put the NAS-facing URL in `BRIDGE_PUBLIC_URL`, not `HOSTNAME`. Pull and recreate the app with `docker compose pull app && docker compose up -d --force-recreate app`.
+
 To stop without deleting saved data, run `docker compose down`. To remove all data as well, run `docker compose down -v` (destructive).
 
 ### Optional Synology Intel VAAPI acceleration

@@ -31,7 +31,11 @@ if (!connected) {
 }
 
 console.log("Database schema is ready.");
-const server = spawn(process.execPath, ["server.js"], { stdio: "inherit", env: process.env });
+// HOSTNAME controls Next.js's bind address here, not the NAS address used by clients.
+// Always bind inside the container to all interfaces; use BRIDGE_PUBLIC_URL for the LAN URL.
+const serverEnv = { ...process.env, HOSTNAME: "0.0.0.0", PORT: process.env.PORT || "3333" };
+console.log(`Starting EnigmaCast on ${serverEnv.HOSTNAME}:${serverEnv.PORT}.`);
+const server = spawn(process.execPath, ["server.js"], { stdio: "inherit", env: serverEnv });
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => server.kill(signal));
 }
