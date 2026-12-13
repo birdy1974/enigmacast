@@ -10,6 +10,7 @@
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
+    "basic-ftp": "^6.2.6",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.468.0",
     "next": "^16.5.1",
