@@ -38,7 +38,7 @@ function outputArgs(profile: Profile) {
   ];
 }
 function argsFor(mode: Mode, profile: Profile, key: string, mimeType: string) {
-  const base = ["-hide_banner", "-loglevel", "warning", "-fflags", "+genpts", ...hardwareInputArgs()];
+  const base = ["-hide_banner", "-loglevel", mode === "rtmp" ? "verbose" : "warning", "-fflags", "+genpts", ...hardwareInputArgs()];
   if (mode === "rtmp") {
     return [...base, "-listen", "1", "-i", `rtmp://0.0.0.0:1935/live/${key}`,
       "-re", "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", ...outputArgs(profile)];
