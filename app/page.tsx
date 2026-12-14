@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import {
@@ -10,6 +10,14 @@ import {
 } from "lucide-react";
 
 const DEFAULT_LAN = "http://192.168.1.50:3333";
+type MirrorSnapshot = {
+  id: string;
+  mode: "browser" | "rtmp";
+  state: "waiting" | "live" | "ended" | "error";
+  bytesOut: number;
+  viewers: number;
+  error?: string;
+};
 
 function cleanOrigin(value: string) {
   try {
@@ -25,6 +33,9 @@ export default function StagePage() {
   const [draftOrigin, setDraftOrigin] = useState(bridgeOrigin);
   const [saved, setSaved] = useState(false);
   const [toast, setToast] = useState("");
+  const [mirror, setMirror] = useState<MirrorSnapshot | null>(null);
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const stageVideoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
     let stored = "";
@@ -41,9 +52,73 @@ export default function StagePage() {
     }
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refreshStatus = async () => {
+      try {
+        const response = await fetch("/api/mirror/status", { cache: "no-store" });
+        if (!response.ok) throw new Error("Bridge status request failed.");
+        const data = await response.json();
+        if (active) {
+          setMirror(data.session ?? null);
+          setStatusLoaded(true);
+        }
+      } catch {
+        if (active) setStatusLoaded(true);
+      }
+    };
+    void refreshStatus();
+    const timer = window.setInterval(() => void refreshStatus(), 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  const liveSessionId = mirror?.state === "live" ? mirror.id : null;
+  const [playerMessage, setPlayerMessage] = useState("");
+  useEffect(() => {
+    const video = stageVideoRef.current;
+    if (!liveSessionId || !video) { setPlayerMessage(""); return; }
+
+    let cancelled = false;
+    let player: { destroy: () => void } | null = null;
+    setPlayerMessage("Connecting to live output…");
+    void import("mpegts.js").then(({ default: mpegts }) => {
+      if (cancelled) return;
+      if (!mpegts.isSupported()) {
+        setPlayerMessage("Live preview playback isn’t supported in this browser. The TV stream is still available.");
+        return;
+      }
+      const instance = mpegts.createPlayer(
+        { type: "mpegts", isLive: true, url: "/api/mirror/live" },
+        { enableWorker: false, enableStashBuffer: false, isLive: true, liveBufferLatencyChasing: true },
+      );
+      player = instance;
+      instance.attachMediaElement(video);
+      instance.on(mpegts.Events.ERROR, (_type: string, detail: string) => {
+        if (!cancelled) setPlayerMessage(`Preview playback error${detail ? `: ${detail}` : "."}`);
+      });
+      instance.load();
+      void Promise.resolve(instance.play()).catch(() => {
+        if (!cancelled) setPlayerMessage("Tap the video play button to start the preview.");
+      });
+    }).catch(() => {
+      if (!cancelled) setPlayerMessage("Could not load the live preview player.");
+    });
+
+    return () => {
+      cancelled = true;
+      player?.destroy();
+    };
+  }, [liveSessionId]);
+
   const pairUrl = useMemo(() => `${bridgeOrigin}/broadcast?channel=phone-live`, [bridgeOrigin]);
   const qrUrl = useMemo(() => `/api/qr?text=${encodeURIComponent(pairUrl)}`, [pairUrl]);
   const isPreviewHost = /\.e2b\.app$/.test(new URL(bridgeOrigin).hostname);
+  const isLive = mirror?.state === "live";
+  const isWaiting = mirror?.state === "waiting";
+  const hasError = mirror?.state === "error";
+  const bridgeState = isLive ? "LIVE" : hasError ? "ERROR" : isWaiting ? "ARMED" : statusLoaded ? "SETUP" : "CHECKING";
+  const bridgeNote = isLive ? `${mirror?.mode === "rtmp" ? "RTMP" : "Browser"} source · MPEG-TS output` : isWaiting ? "Listener armed · waiting for media" : hasError ? "Last stream ended with an error" : statusLoaded ? "No active stream" : "Reading bridge status…";
+  const stageLabel = isLive ? "LIVE" : hasError ? "STREAM ERROR" : isWaiting ? "ARMED · WAITING" : statusLoaded ? "WAITING FOR SOURCE" : "CHECKING BRIDGE";
   const toastMessage = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 2300);
@@ -76,17 +151,29 @@ export default function StagePage() {
         <div className="title-row"><div><div className="eyebrow">YOUR HOME BROADCAST DESK</div><h1>Good evening.</h1><p>Pair your phone, send a live feed to the bridge, then tune in from Enigma2.</p></div><button className="date-pill">Setup preview <ChevronDown size={13}/></button></div>
 
         <section className="metrics">
-          <Metric icon={<Radio/>} title="Bridge state" value="Setup" note="UI ready · streaming not armed" noteClass="neutral"/>
+          <Metric icon={<Radio/>} title="Bridge state" value={bridgeState} note={bridgeNote}/>
           <Metric icon={<Tv/>} title="Enigma2 receiver" value="Not configured" note="Add receiver LAN address" noteClass="neutral"/>
-          <Metric icon={<Signal/>} title="Live viewers" value="0" note="No active stream" noteClass="neutral"/>
+          <Metric icon={<Signal/>} title="Live viewers" value={String(mirror?.viewers ?? 0)} note="TV + browser previews"/>
           <Metric icon={<Film/>} title="Media library" value="Ready to build" note="Upload or add a source" noteClass="neutral"/>
         </section>
 
         <section className="main-grid">
           <article className="panel onair-panel">
-            <div className="panel-heading"><div className="panel-title"><span className="title-icon"><Monitor size={15}/></span>Live stage</div><span className="state-pill waiting"><i/> WAITING FOR SOURCE</span></div>
-            <div className="stage-screen"><div className="screen-grid"/><div className="screen-content"><div className="screen-icon"><Cast size={27}/></div><div className="screen-head">Your next broadcast starts here</div><p>Pair a phone or open the broadcast page to begin setting up a live source.</p><button className="screen-cta" onClick={() => setPairOpen(true)}><Smartphone size={15}/> Show phone pairing QR</button></div><div className="screen-foot"><span><i className="tiny-dot"/>NO LIVE INPUT</span><span>BRIDGE · {bridgeOrigin.replace(/^https?:\/\//, "")}</span></div></div>
-            <div className="output-strip"><div><small>LIVE OUTPUT</small><b>Not started</b></div><div><small>VIDEO</small><b>H.264 preferred</b></div><div><small>AUDIO</small><b className="green-text">AAC stereo target</b></div><div><small>TV DELIVERY</small><b>MPEG-TS target</b></div></div>
+            <div className="panel-heading"><div className="panel-title"><span className="title-icon"><Monitor size={15}/></span>Live stage</div><span className={`state-pill ${isLive ? "is-live" : hasError ? "is-error" : "waiting"}`}><i/>{stageLabel}</span></div>
+            <div className={`stage-screen${isLive ? " stage-screen-live" : ""}`}>
+              <div className="screen-grid"/>
+              {isLive && liveSessionId ? <>
+                <video ref={stageVideoRef} className="stage-video" autoPlay muted playsInline controls onPlaying={() => setPlayerMessage("")} onError={() => setPlayerMessage("The browser couldn’t decode the live preview. The TV stream may still work.")}/>
+                {playerMessage && <div className="stage-player-message" role="status">{playerMessage}</div>}
+              </> : <div className="screen-content">
+                <div className="screen-icon"><Cast size={27}/></div>
+                <div className="screen-head">{isWaiting ? "Waiting for media" : hasError ? "Stream ended with an error" : statusLoaded ? "Your next broadcast starts here" : "Checking bridge status…"}</div>
+                <p>{isWaiting ? "The listener is armed. Start a publisher from the Broadcast page." : hasError ? (mirror?.error || "Check the Broadcast page for diagnostics.") : statusLoaded ? "Arm a phone or browser source from Broadcast to see the live feed here." : "Loading the current stream state from the bridge."}</p>
+                {!isWaiting && <Link className="screen-cta" href="/broadcast"><Radio size={15}/> Open Broadcast</Link>}
+              </div>}
+              <div className="screen-foot"><span><i className="tiny-dot"/>{isLive ? `LIVE INPUT · ${mirror?.mode === "rtmp" ? "RTMP" : "BROWSER"}` : isWaiting ? "LISTENER ARMED" : "NO LIVE INPUT"}</span><span>BRIDGE · {bridgeOrigin.replace(/^https?:\/\//, "")}</span></div>
+            </div>
+            <div className="output-strip"><div><small>LIVE OUTPUT</small><b>{isLive ? "Streaming" : isWaiting ? "Armed" : "Not started"}</b></div><div><small>VIDEO</small><b>H.264</b></div><div><small>AUDIO</small><b className="green-text">AAC stereo</b></div><div><small>TV DELIVERY</small><b>MPEG-TS</b></div></div>
           </article>
           <div className="right-stack">
             <article className="panel receiver-panel"><div className="panel-heading"><div className="panel-title"><span className="title-icon"><Router size={15}/></span>Enigma2 receiver</div><Link className="link-btn" href="/receivers">Manage receivers</Link></div><div className="receiver-placeholder"><div className="receiver-glyph"><Tv size={19}/></div><div><b>Receiver setup</b><p>Add your Enigma2 box and run a real OpenWebif connectivity test.</p></div></div><Link className="outline-wide" href="/receivers">Configure receiver <ExternalLink size={13}/></Link><div className="receiver-note"><Wifi size={12}/> Keep the receiver and bridge on your home network.</div></article>
