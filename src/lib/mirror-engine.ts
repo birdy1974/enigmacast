@@ -11,7 +11,7 @@ export type MirrorSession = {
   process: ChildProcessWithoutNullStreams; startedAt: number; lastInputAt: number;
   bytesIn: number; bytesOut: number; chunks: number; error: string; logs: string;
   ring: Buffer[]; ringBytes: number; subscribers: Set<Subscriber>; stopping: boolean;
-  publishUrl: string;
+  publishUrl: string; logBuffer: string; lastStatusLogAt: number;
 };
 
 type Registry = { sessions: Map<string, MirrorSession>; currentId: string | null; sweep?: NodeJS.Timeout };
@@ -21,6 +21,19 @@ const registry: Registry = globalRegistry[registryKey] ?? { sessions: new Map(),
 globalRegistry[registryKey] = registry;
 const RING_LIMIT = 1024 * 1024;
 const MAX_SESSIONS = 20;
+
+function logSession(session: MirrorSession, event: string, details: Record<string, unknown> = {}) {
+  const record = {
+    timestamp: new Date().toISOString(),
+    component: "enigmacast-mirror",
+    event,
+    sessionId: session.id,
+    mode: session.mode,
+    ...details,
+  };
+  // The RTMP key is a bearer credential. Never let it escape to Portainer logs.
+  console.info(`[EnigmaCast] ${JSON.stringify(record).replaceAll(session.key, "[redacted]")}`);
+}
 
 function profileArgs(profile: Profile) {
   if (profile === "game") return { gop: 15, video: "2500k", max: "3000k", preset: "ultrafast" };
@@ -38,7 +51,7 @@ function outputArgs(profile: Profile) {
   ];
 }
 function argsFor(mode: Mode, profile: Profile, key: string, mimeType: string) {
-  const base = ["-hide_banner", "-loglevel", "warning", "-fflags", "+genpts", ...hardwareInputArgs()];
+  const base = ["-hide_banner", "-loglevel", mode === "rtmp" ? "verbose" : "warning", "-fflags", "+genpts", ...hardwareInputArgs()];
   if (mode === "rtmp") {
     return [...base, "-listen", "1", "-i", `rtmp://0.0.0.0:1935/live/${key}`,
       "-re", "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", ...outputArgs(profile)];
@@ -52,16 +65,40 @@ function closeSubscribers(session: MirrorSession) {
   }
   session.subscribers.clear();
 }
+function appendFfmpegStderr(session: MirrorSession, text: string) {
+  session.logs = (session.logs + text).slice(-4000);
+  const lines = (session.logBuffer + text).split(/\r\n|\n|\r/);
+  session.logBuffer = lines.pop() || "";
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line) logSession(session, "ffmpeg_stderr", { message: line.slice(0, 1800) });
+  }
+}
+function flushFfmpegStderr(session: MirrorSession) {
+  const line = session.logBuffer.trim();
+  session.logBuffer = "";
+  if (line) logSession(session, "ffmpeg_stderr", { message: line.slice(0, 1800) });
+}
 function markExit(session: MirrorSession, code: number | null, signal: NodeJS.Signals | null) {
   if (session.stopping || code === 0) session.state = "ended";
   else { session.state = "error"; if (!session.error) session.error = `FFmpeg ended (${code === null ? signal || "unknown" : `exit ${code}`}).`; }
+  logSession(session, "ffmpeg_process_exit", { exitCode: code, signal, state: session.state, error: session.error || undefined, bytesOut: session.bytesOut });
   closeSubscribers(session);
 }
 function broadcast(session: MirrorSession, raw: Buffer) {
   const chunk = Buffer.from(raw);
+  const now = Date.now();
+  const firstOutput = session.state !== "live";
   session.state = "live";
-  session.lastInputAt = Date.now();
+  session.lastInputAt = now;
   session.bytesOut += chunk.byteLength;
+  if (firstOutput) {
+    session.lastStatusLogAt = now;
+    logSession(session, "mpegts_output_started", { bytesOut: session.bytesOut });
+  } else if (now - session.lastStatusLogAt >= 15_000) {
+    session.lastStatusLogAt = now;
+    logSession(session, "mpegts_output_progress", { bytesOut: session.bytesOut, viewers: session.subscribers.size });
+  }
   session.ring.push(chunk);
   session.ringBytes += chunk.byteLength;
   while (session.ringBytes > RING_LIMIT && session.ring.length > 1) session.ringBytes -= session.ring.shift()!.byteLength;
@@ -103,22 +140,43 @@ export function createMirror(mode: Mode, profile: Profile, mimeType: string, pub
   }
   const id = randomUUID();
   const key = randomBytes(18).toString("hex");
-  const child = spawn(binary, argsFor(mode, profile, key, mimeType), { stdio: ["pipe", "pipe", "pipe"] });
+  const args = argsFor(mode, profile, key, mimeType);
+  const child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+  const startedAt = Date.now();
   const session: MirrorSession = {
     id, key, mode, profile, mimeType, state: "waiting", process: child,
-    startedAt: Date.now(), lastInputAt: Date.now(), bytesIn: 0, bytesOut: 0, chunks: 0,
-    error: "", logs: "", ring: [], ringBytes: 0, subscribers: new Set(), stopping: false, publishUrl,
+    startedAt, lastInputAt: startedAt, bytesIn: 0, bytesOut: 0, chunks: 0,
+    error: "", logs: "", logBuffer: "", lastStatusLogAt: startedAt,
+    ring: [], ringBytes: 0, subscribers: new Set(), stopping: false, publishUrl,
   };
-  child.stdout.on("data", (chunk: Buffer) => broadcast(session, chunk));
-  child.stderr.on("data", (chunk: Buffer) => { session.logs = (session.logs + chunk.toString()).slice(-4000); });
-  child.on("error", error => { session.state = "error"; session.error = error.message; closeSubscribers(session); });
-  child.on("close", (code, signal) => markExit(session, code, signal));
   if (mode === "rtmp") session.publishUrl = `${publishUrl.replace(/\/$/, "")}/${key}`;
+  logSession(session, "session_started", {
+    profile,
+    ffmpegBinary: binary,
+    ffmpegPid: child.pid ?? null,
+    listenUrl: mode === "rtmp" ? "rtmp://0.0.0.0:1935/live/[redacted]" : undefined,
+    ffmpegArgs: args.map(argument => argument.replaceAll(key, "[redacted]")),
+    note: "Publish URL token is intentionally omitted/redacted.",
+  });
+  child.stdout.on("data", (chunk: Buffer) => broadcast(session, chunk));
+  child.stderr.on("data", (chunk: Buffer) => appendFfmpegStderr(session, chunk.toString()));
+  child.on("spawn", () => logSession(session, "ffmpeg_process_spawned", { ffmpegPid: child.pid ?? null }));
+  child.on("error", error => {
+    session.state = "error";
+    session.error = error.message;
+    logSession(session, "ffmpeg_process_error", { message: error.message });
+    closeSubscribers(session);
+  });
+  child.on("close", (code, signal) => { flushFfmpegStderr(session); markExit(session, code, signal); });
   registry.sessions.set(id, session); registry.currentId = id;
   if (!registry.sweep) {
     registry.sweep = setInterval(() => {
       const now = Date.now();
       for (const item of registry.sessions.values()) {
+        if (item.mode === "rtmp" && item.state === "waiting" && now - item.lastStatusLogAt >= 15_000) {
+          item.lastStatusLogAt = now;
+          logSession(item, "waiting_for_rtmp_publish", { secondsWaiting: Math.floor((now - item.startedAt) / 1000), ffmpegPid: item.process.pid ?? null, bytesOut: item.bytesOut });
+        }
         if ((item.state === "waiting" && now - item.lastInputAt > 90_000) || (item.mode === "browser" && item.state === "live" && now - item.lastInputAt > 60_000)) void stopMirror(item.id);
         if ((item.state === "ended" || item.state === "error") && now - item.lastInputAt > 15 * 60_000) registry.sessions.delete(item.id);
       }
@@ -142,6 +200,7 @@ export async function stopMirror(id: string) {
   if (!session) return null;
   if (session.state === "ended" || session.state === "error") return publicView(session);
   session.stopping = true;
+  logSession(session, "stop_requested", { state: session.state, bytesOut: session.bytesOut });
   const closed = new Promise<void>(resolve => session.process.once("close", () => resolve()));
   if (session.mode === "browser") {
     try { session.process.stdin.end(); } catch { /* process may already have closed */ }

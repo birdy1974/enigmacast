@@ -54,6 +54,12 @@ The QR contains no receiver passwords. The receiver’s eventual bouquet stream 
 - `BRIDGE_PUBLIC_URL`: externally reachable bridge origin for LAN clients. Use only an `http(s)://host[:port]` origin.
 - `FFMPEG_HARDWARE_ACCELERATION`: leave unset for CPU `libx264`; set to `vaapi` only with the optional VAAPI Compose overlay and working `/dev/dri` access.
 
+### RTMP logs in Portainer
+
+In Portainer, open **Containers → enigmacast app container → Logs** (or the stack's app container logs). Filter/search for `[EnigmaCast]`. RTMP sessions now emit structured events for FFmpeg startup and arguments, process spawn/exit, verbose FFmpeg stderr, waiting-for-publisher intervals, first MPEG-TS output, and periodic output progress. FFmpeg diagnostics are mirrored to the container log so they remain available even after the in-app session history expires. The generated RTMP stream key is redacted from logged arguments and FFmpeg messages. Never share a publish URL or stream key.
+
+A normal RTMP sequence includes `session_started`, `ffmpeg_process_spawned`, FFmpeg connection messages, then `mpegts_output_started`. If it stays at `waiting_for_rtmp_publish`, the listener hasn't produced stream output; if `ffmpeg_process_exit` appears first, inspect the preceding `ffmpeg_stderr` lines for the specific failure.
+
 ## Local development
 
 ```sh
