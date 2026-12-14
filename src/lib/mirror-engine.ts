@@ -21,6 +21,7 @@ const registry: Registry = globalRegistry[registryKey] ?? { sessions: new Map(),
 globalRegistry[registryKey] = registry;
 const RING_LIMIT = 1024 * 1024;
 const MAX_SESSIONS = 20;
+const RTMP_WAIT_TIMEOUT_MS = 5 * 60_000;
 
 function logSession(session: MirrorSession, event: string, details: Record<string, unknown> = {}) {
   const record = {
@@ -178,7 +179,9 @@ export function createMirror(mode: Mode, profile: Profile, mimeType: string, pub
           item.lastStatusLogAt = now;
           logSession(item, "waiting_for_rtmp_publish", { secondsWaiting: Math.floor((now - item.startedAt) / 1000), ffmpegPid: item.process.pid ?? null, bytesOut: item.bytesOut });
         }
-        if ((item.state === "waiting" && now - item.lastInputAt > 90_000) || (item.mode === "browser" && item.state === "live" && now - item.lastInputAt > 60_000)) void stopMirror(item.id);
+        const rtmpWaitExpired = item.mode === "rtmp" && item.state === "waiting" && now - item.lastInputAt > RTMP_WAIT_TIMEOUT_MS;
+        if (rtmpWaitExpired) logSession(item, "rtmp_publish_wait_timeout", { secondsWaiting: Math.floor((now - item.startedAt) / 1000), timeoutSeconds: RTMP_WAIT_TIMEOUT_MS / 1000 });
+        if (rtmpWaitExpired || (item.mode === "browser" && item.state === "waiting" && now - item.lastInputAt > 90_000) || (item.mode === "browser" && item.state === "live" && now - item.lastInputAt > 60_000)) void stopMirror(item.id);
         if ((item.state === "ended" || item.state === "error") && now - item.lastInputAt > 15 * 60_000) registry.sessions.delete(item.id);
       }
     }, 10_000);
