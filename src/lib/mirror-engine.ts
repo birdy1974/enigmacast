@@ -155,6 +155,7 @@ export function createMirror(mode: Mode, profile: Profile, mimeType: string, pub
     ffmpegBinary: binary,
     ffmpegPid: child.pid ?? null,
     listenUrl: mode === "rtmp" ? "rtmp://0.0.0.0:1935/live/[redacted]" : undefined,
+    publishUrlTemplate: mode === "rtmp" ? session.publishUrl.replaceAll(key, "[redacted]") : undefined,
     ffmpegArgs: args.map(argument => argument.replaceAll(key, "[redacted]")),
     note: "Publish URL token is intentionally omitted/redacted.",
   });
