@@ -78,7 +78,8 @@ function publicView(session: MirrorSession) {
     state: session.state, startedAt: new Date(session.startedAt).toISOString(),
     elapsedSeconds: Math.max(0, Math.floor((Date.now() - session.startedAt) / 1000)),
     viewers: session.subscribers.size, bytesIn: session.bytesIn, bytesOut: session.bytesOut,
-    chunks: session.chunks, error: session.error, publishUrl: session.publishUrl,
+    chunks: session.chunks, error: session.error.replaceAll(session.key, "[redacted]"),
+    diagnostics: session.logs.replaceAll(session.key, "[redacted]").slice(-1800), publishUrl: session.publishUrl,
     liveUrl: "/api/mirror/live",
   };
 }
