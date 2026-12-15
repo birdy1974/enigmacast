@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
 import { Client, type FileInfo } from "basic-ftp";
 import { isPrivateLanIpv4 } from "./lan";
+import { buildEnigma2BouquetText } from "./enigma2-service";
 
 const E2_DIRECTORY = "/etc/enigma2";
 const INDEX_FILE = "bouquets.tv";
@@ -31,20 +32,8 @@ export type PushBouquetResult = {
   reloadMessage: string;
 };
 
-function encodeServiceUrl(value: string) {
-  return value.replace(/:/g, "%3a").replace(/\?/g, "%3f").replace(/=/g, "%3d").replace(/&/g, "%26").replace(/#/g, "%23");
-}
 function fileReference(filename: string) {
   return `#SERVICE 1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "${filename}" ORDER BY bouquet`;
-}
-function makeBouquetText(name: string, channels: PushChannel[]) {
-  const lines = [`#NAME ${name}`];
-  for (const [index, channel] of channels.entries()) {
-    const sid = (0x100 + index).toString(16).toUpperCase();
-    lines.push(`#SERVICE 4097:0:1:${sid}:0:0:0:0:0:0:0:${encodeServiceUrl(channel.url)}`);
-    lines.push(`#DESCRIPTION ${channel.name.replace(/[\r\n]/g, " ").trim()}`);
-  }
-  return `${lines.join("\n")}\n`;
 }
 function mergeBouquetsIndex(existing: string, name: string, filename: string) {
   const lines = existing.replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -113,19 +102,57 @@ async function uploadAtomic(client: Client, filename: string, contents: string, 
 }
 
 async function reloadReceiver(input: PushBouquetInput) {
-  const url = new URL(`http://${input.host}:${input.webPort}/api/servicelistreload`);
-  url.searchParams.set("mode", "2");
   const headers = new Headers({ Accept: "application/xml, text/xml, application/json, */*" });
   if (input.webAuth === "basic") headers.set("Authorization", `Basic ${Buffer.from(`${input.webUsername}:${input.webPassword}`).toString("base64")}`);
-  try {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(8000), redirect: "manual", cache: "no-store" });
-    if (response.status === 401) return { ok: false, message: "Bouquet files were uploaded, but OpenWebif rejected the reload credentials. Reload bouquets on the receiver or push again with Basic auth enabled." };
-    if (!response.ok) return { ok: false, message: `Bouquet files were uploaded, but OpenWebif reload returned HTTP ${response.status}. Reload the receiver's bouquet list manually.` };
-    return { ok: true, message: "OpenWebif reloaded the bouquet list." };
-  } catch (error) {
-    const detail = error instanceof Error && error.name === "TimeoutError" ? "OpenWebif reload timed out." : "Could not reach OpenWebif to reload bouquets.";
-    return { ok: false, message: `Bouquet files were uploaded. ${detail} Reload the receiver's bouquet list manually.` };
+  // Modern OpenWebif exposes JSON under /api/servicelistreload; older builds only
+  // answer on /web/servicelistreload. Try the JSON endpoint first, then fall back.
+  const endpoints = ["/api/servicelistreload", "/web/servicelistreload"];
+  let lastError = "";
+  for (const [index, path] of endpoints.entries()) {
+    const url = new URL(`http://${input.host}:${input.webPort}${path}`);
+    url.searchParams.set("mode", "2");
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(8000), redirect: "manual", cache: "no-store" });
+      if (response.status === 401) return { ok: false, message: "Bouquet files were uploaded, but OpenWebif rejected the reload credentials. Reload bouquets on the receiver or push again with Basic auth enabled." };
+      if (response.status === 404 && index < endpoints.length - 1) continue;
+      if (!response.ok) return { ok: false, message: `Bouquet files were uploaded, but OpenWebif reload returned HTTP ${response.status}. Reload the receiver's bouquet list manually.` };
+      const body = await response.text();
+      const rejected = parseReloadResult(body);
+      if (rejected === false) {
+        return { ok: false, message: `Bouquet files were uploaded, but OpenWebif did not reload the bouquet list${reloadDetail(body)}. Reload the receiver's bouquet list manually.` };
+      }
+      return { ok: true, message: "OpenWebif reloaded the bouquet list. Open the EnigmaCast bouquet on the receiver, or switch channel and back, if the list was already on screen." };
+    } catch (error) {
+      lastError = error instanceof Error && error.name === "TimeoutError" ? "OpenWebif reload timed out." : "Could not reach OpenWebif to reload bouquets.";
+      if (index >= endpoints.length - 1) break;
+    }
   }
+  return { ok: false, message: `Bouquet files were uploaded. ${lastError || "Could not reach OpenWebif to reload bouquets."} Reload the receiver's bouquet list manually.` };
+}
+
+function parseReloadResult(body: string): boolean | null {
+  const text = body.trim();
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as { result?: unknown; e2state?: unknown };
+    const value = parsed.result ?? parsed.e2state;
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") return !/^false$/i.test(value.trim());
+  } catch { /* fall through to XML */ }
+  const xml = text.match(/<e2state>([^<]+)/i)?.[1]?.trim();
+  if (xml) return !/^false$/i.test(xml);
+  return null;
+}
+
+function reloadDetail(body: string) {
+  const text = body.trim();
+  if (!text) return "";
+  try {
+    const parsed = JSON.parse(text) as { message?: unknown };
+    if (typeof parsed.message === "string" && parsed.message.trim()) return ` (${parsed.message.trim().slice(0, 180)})`;
+  } catch { /* XML below */ }
+  const message = text.match(/<e2statetext>([^<]+)/i)?.[1]?.trim();
+  return message ? ` (${message.slice(0, 180)})` : "";
 }
 
 export async function pushBouquetToEnigma2(input: PushBouquetInput): Promise<PushBouquetResult> {
@@ -142,7 +169,7 @@ export async function pushBouquetToEnigma2(input: PushBouquetInput): Promise<Pus
     const slug = input.slug.toLowerCase();
     const filename = `userbouquet.enigmacast_${slug}.tv`;
     const backup = `${filename}.enigmacast-backup`;
-    const bouquetText = makeBouquetText(input.bouquetName, input.channels);
+    const bouquetText = buildEnigma2BouquetText(input.bouquetName, input.channels);
 
     // Save one pre-update copy of this generated bouquet so a bad edit can be
     // restored manually without ever touching other vendors' bouquet files.
