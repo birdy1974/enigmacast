@@ -5,16 +5,11 @@ import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { useLocalList } from "@/components/use-local-list";
 import { addActivity, BouquetChannel, BouquetItem, makeId, makeSlug, MediaItem, ReceiverItem, safeHttpUrl } from "@/src/lib/browser-data";
+import { buildEnigma2BouquetText } from "@/src/lib/enigma2-service";
 import { Cast, Check, ChevronDown, CircleAlert, Download, FilePlus2, ListMusic, Plus, Router, Trash2, Upload, X } from "lucide-react";
 
-function serviceUrl(url: string) { return url.replace(/:/g,"%3a").replace(/\?/g,"%3f").replace(/=/g,"%3d").replace(/&/g,"%26").replace(/#/g,"%23"); }
 function bouquetText(bouquet: BouquetItem) {
-  const lines = [`#NAME ${bouquet.name}`];
-  for (const [index, channel] of bouquet.channels.entries()) {
-    const sid = (100 + index).toString(16).toUpperCase();
-    lines.push(`#SERVICE 4097:0:1:${sid}:0:0:0:0:0:0:0:${serviceUrl(channel.url)}`, `#DESCRIPTION ${channel.name}`);
-  }
-  return `${lines.join("\n")}\n`;
+  return buildEnigma2BouquetText(bouquet.name, bouquet.channels);
 }
 
 export default function BouquetPage() {

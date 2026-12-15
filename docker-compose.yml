@@ -18,7 +18,7 @@ services:
       - enigmacast
 
   app:
-    image: ${ENIGMACAST_IMAGE:-ghcr.io/birdy1974/enigmacast:arena-9d4bfd24-enigmacast}
+    image: ${ENIGMACAST_IMAGE:-ghcr.io/birdy1974/enigmacast:arena-c5d744da-enigmacast}
     restart: unless-stopped
     depends_on:
       db:
